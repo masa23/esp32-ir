@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
+#include <ArduinoOTA.h>
 #include <ESP32Ping.h>
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
@@ -23,6 +25,19 @@ const char NTP_SERVER[] = "ntp.jst.mfeed.ad.jp";
 // HTTP Server
 #define HTTP_PORT 80
 AsyncWebServer server(HTTP_PORT);
+
+// OTA
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME "ESP32-IR"
+#endif
+
+#ifndef OTA_PORT
+#define OTA_PORT 3232
+#endif
+
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD "esp32-ir"
+#endif
 
 // IR Config
 int recvPin = 18;
@@ -117,6 +132,58 @@ void resetWiFi()
   // WiFiの設定を削除
   SPIFFS.remove("/wifi.json");
   Serial.println("WiFi settings deleted");
+}
+
+void initOTA()
+{
+  if (WiFi.status() != WL_CONNECTED && WiFi.getMode() != WIFI_AP)
+  {
+    Serial.println("OTA skipped: WiFi is not ready");
+    return;
+  }
+
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setPort(OTA_PORT);
+
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+
+  ArduinoOTA.onStart([]() {
+    String type = "firmware";
+    if (ArduinoOTA.getCommand() == U_SPIFFS)
+    {
+      type = "filesystem";
+      SPIFFS.end();
+    }
+    Serial.println("Start OTA update: " + type);
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("\nEnd OTA");
+  });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    if (total > 0)
+    {
+      Serial.printf("OTA Progress: %u%%\r", (progress * 100) / total);
+    }
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.printf("OTA Error[%u]: ", error);
+    if (error == OTA_AUTH_ERROR)
+      Serial.println("Auth Failed");
+    else if (error == OTA_BEGIN_ERROR)
+      Serial.println("Begin Failed");
+    else if (error == OTA_CONNECT_ERROR)
+      Serial.println("Connect Failed");
+    else if (error == OTA_RECEIVE_ERROR)
+      Serial.println("Receive Failed");
+    else if (error == OTA_END_ERROR)
+      Serial.println("End Failed");
+  });
+  ArduinoOTA.begin();
+
+  Serial.print("OTA ready: ");
+  Serial.print(OTA_HOSTNAME);
+  Serial.print(" port ");
+  Serial.println(OTA_PORT);
 }
 
 int checkID(AsyncWebServerRequest *request)
@@ -735,6 +802,9 @@ void setup()
   // Web Serverの初期化
   webServer();
 
+  // OTAの初期化
+  initOTA();
+
   // タイムゾーンの設定
   configTime(9 * 3600, 0, NTP_SERVER);
 
@@ -756,6 +826,12 @@ void loop()
     Serial.println("WiFi reset");
     resetWiFi();
     ESP.restart();
+  }
+
+  // OTAの処理
+  if (WiFi.status() == WL_CONNECTED || WiFi.getMode() == WIFI_AP)
+  {
+    ArduinoOTA.handle();
   }
 
   // WiFiの状態監視
