@@ -6,6 +6,8 @@
 #include <ESP32Ping.h>
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
+#include <HTTPClient.h>
+#include <Update.h>
 #include <IRrecv.h>
 #include <IRremoteESP8266.h>
 #include <IRac.h>
@@ -16,6 +18,8 @@
 #include <esp_task_wdt.h>
 #include <FS.h>
 #include <SPIFFS.h>
+#include <atomic>
+#include <mutex>
 
 // Wifi
 String SSID = "";
@@ -45,6 +49,10 @@ int sendPin = 23;
 IRsend irsend(sendPin);
 
 bool rebootFlag = false;
+std::atomic<bool> httpOtaInProgress{false};
+std::atomic<bool> httpOtaPending{false};
+String httpOtaUrl = "";
+std::mutex httpOtaMutex;
 
 const uint16_t kCaptureBufferSize = 1024;
 const uint8_t kTimeout = 200;
@@ -54,6 +62,58 @@ IRrecv irrecv(recvPin, kCaptureBufferSize, kTimeout, true);
 decode_results results;
 
 static String requestBody;
+
+void sendJsonError(AsyncWebServerRequest *request, int code, const char *message)
+{
+  JsonDocument json;
+  json["status"] = "error";
+  json["message"] = message;
+  request->send(code, "application/json", json.as<String>());
+}
+
+String getHttpOtaUrl()
+{
+  std::lock_guard<std::mutex> lock(httpOtaMutex);
+  return httpOtaUrl;
+}
+
+void setHttpOtaUrl(const String &url)
+{
+  std::lock_guard<std::mutex> lock(httpOtaMutex);
+  httpOtaUrl = url;
+}
+
+bool scheduleHttpOTA(const String &url)
+{
+  std::lock_guard<std::mutex> lock(httpOtaMutex);
+  if (httpOtaInProgress.load() || httpOtaPending.load())
+  {
+    return false;
+  }
+  httpOtaUrl = url;
+  httpOtaPending.store(true);
+  return true;
+}
+
+bool takeScheduledHttpOTA(String &url)
+{
+  std::lock_guard<std::mutex> lock(httpOtaMutex);
+  if (!httpOtaPending.load() || httpOtaInProgress.load())
+  {
+    return false;
+  }
+  url = httpOtaUrl;
+  httpOtaPending.store(false);
+  httpOtaInProgress.store(true);
+  return true;
+}
+
+bool isValidOtaPassword(JsonDocument &json)
+{
+  String password = json["password"].as<String>();
+  String otaPassword = json["ota_password"].as<String>();
+  return password == OTA_PASSWORD || otaPassword == OTA_PASSWORD;
+}
 
 // WiFi AP Mode
 void wifiAPMode()
@@ -184,6 +244,109 @@ void initOTA()
   Serial.print(OTA_HOSTNAME);
   Serial.print(" port ");
   Serial.println(OTA_PORT);
+}
+
+bool runHttpOTA(const String &url)
+{
+  httpOtaInProgress.store(true);
+  Serial.println("Starting HTTP OTA from: " + url);
+
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setConnectTimeout(10000);
+  http.setTimeout(30000);
+
+  if (!http.begin(url))
+  {
+    Serial.println("HTTP OTA failed: invalid URL");
+    httpOtaInProgress.store(false);
+    return false;
+  }
+
+  int responseCode = http.GET();
+  if (responseCode != HTTP_CODE_OK)
+  {
+    Serial.printf("HTTP OTA GET failed: %d\n", responseCode);
+    http.end();
+    httpOtaInProgress.store(false);
+    return false;
+  }
+
+  int contentLength = http.getSize();
+  if (contentLength <= 0)
+  {
+    Serial.println("HTTP OTA failed: missing content length");
+    http.end();
+    httpOtaInProgress.store(false);
+    return false;
+  }
+
+  if (!Update.begin(contentLength))
+  {
+    Serial.printf("HTTP OTA failed: not enough space (%d bytes)\n", contentLength);
+    http.end();
+    httpOtaInProgress.store(false);
+    return false;
+  }
+
+  WiFiClient *stream = http.getStreamPtr();
+  const size_t bufferSize = 1024;
+  uint8_t buffer[bufferSize];
+  size_t totalWritten = 0;
+  int lastProgress = -1;
+
+  while (http.connected() && totalWritten < (size_t)contentLength)
+  {
+    size_t available = stream->available();
+    if (available > 0)
+    {
+      size_t toRead = min(available, bufferSize);
+      int bytesRead = stream->readBytes(buffer, toRead);
+      if (bytesRead <= 0)
+      {
+        delay(1);
+        continue;
+      }
+
+      size_t written = Update.write(buffer, bytesRead);
+      if (written != (size_t)bytesRead)
+      {
+        Serial.printf("HTTP OTA write failed: %u/%d\n", written, bytesRead);
+        Update.abort();
+        http.end();
+        httpOtaInProgress.store(false);
+        return false;
+      }
+
+      totalWritten += written;
+      int progress = (totalWritten * 100) / contentLength;
+      if (progress != lastProgress && progress % 10 == 0)
+      {
+        Serial.printf("HTTP OTA Progress: %d%%\n", progress);
+        lastProgress = progress;
+      }
+    }
+
+    ArduinoOTA.handle();
+    esp_task_wdt_reset();
+    delay(1);
+  }
+
+  bool success = totalWritten == (size_t)contentLength && Update.end();
+  if (success)
+  {
+    Serial.println("HTTP OTA update finished successfully");
+    rebootFlag = true;
+  }
+  else
+  {
+    Serial.printf("HTTP OTA failed: %s\n", Update.errorString());
+    Update.abort();
+  }
+
+  http.end();
+  httpOtaInProgress.store(false);
+  return success;
 }
 
 int checkID(AsyncWebServerRequest *request)
@@ -616,6 +779,62 @@ void postWiFi(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t 
   rebootFlag = true;
 }
 
+void triggerOTAUpdate(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total)
+{
+  if (index == 0)
+  {
+    requestBody = "";
+  }
+  requestBody += String((char *)data).substring(0, len);
+
+  if (index + len != total)
+    return;
+
+  if (httpOtaInProgress.load() || httpOtaPending.load())
+  {
+    sendJsonError(request, 409, "OTA already in progress");
+    return;
+  }
+
+  JsonDocument json;
+  DeserializationError error = deserializeJson(json, requestBody);
+  if (error)
+  {
+    sendJsonError(request, 400, "Invalid JSON");
+    return;
+  }
+
+  if (!isValidOtaPassword(json))
+  {
+    sendJsonError(request, 401, "Invalid OTA password");
+    return;
+  }
+
+  String url = json["ota_url"].as<String>();
+  if (url.length() == 0)
+  {
+    sendJsonError(request, 400, "OTA URL is not set");
+    return;
+  }
+
+  if (!url.startsWith("http://") && !url.startsWith("https://"))
+  {
+    sendJsonError(request, 400, "OTA URL must start with http:// or https://");
+    return;
+  }
+
+  if (!scheduleHttpOTA(url))
+  {
+    sendJsonError(request, 409, "OTA already in progress");
+    return;
+  }
+
+  json.clear();
+  json["status"] = "ok";
+  json["message"] = "OTA update scheduled";
+  request->send(202, "application/json", json.as<String>());
+}
+
 JsonDocument jsonReadFile(String fileName)
 {
   File file = SPIFFS.open(fileName, FILE_READ);
@@ -648,6 +867,7 @@ void getConfig(AsyncWebServerRequest *request)
     return;
   }
   json["wifi"] = wifi;
+  json["ota_url"] = getHttpOtaUrl();
 
   fs::File dir = SPIFFS.open("/");
   if (!dir)
@@ -692,6 +912,23 @@ void getConfig(AsyncWebServerRequest *request)
   }
   dir.close();
   json["status"] = "ok";
+  request->send(200, "application/json", json.as<String>());
+}
+
+void getStatus(AsyncWebServerRequest *request)
+{
+  JsonDocument json;
+  json["status"] = "ok";
+  json["hostname"] = OTA_HOSTNAME;
+  json["ip_address"] = WiFi.localIP().toString();
+  json["wifi_connected"] = WiFi.status() == WL_CONNECTED;
+  json["ap_mode"] = WiFi.getMode() == WIFI_AP;
+  json["ota_in_progress"] = httpOtaInProgress.load();
+  json["ota_pending"] = httpOtaPending.load();
+  json["free_heap"] = ESP.getFreeHeap();
+  json["sketch_size"] = ESP.getSketchSize();
+  json["free_sketch_space"] = ESP.getFreeSketchSpace();
+  json["uptime_ms"] = millis();
   request->send(200, "application/json", json.as<String>());
 }
 
@@ -741,6 +978,11 @@ void postConfig(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_
   serializeJson(json["wifi"], file);
   file.close();
 
+  if (!json["ota_url"].isNull())
+  {
+    setHttpOtaUrl(json["ota_url"].as<String>());
+  }
+
   for (int i = 0; i < json["ir"].size(); i++)
   {
     String fileName = "/irRawData_" + String(json["ir"][i]["id"].as<int>()) + ".json";
@@ -778,6 +1020,8 @@ void webServer()
   server.on("/api/config", HTTP_GET, getConfig);
   server.on("/api/config", HTTP_POST, [](AsyncWebServerRequest *request) {}, NULL, postConfig);
   server.on("/api/wifi", HTTP_POST, [](AsyncWebServerRequest *request) {}, NULL, postWiFi);
+  server.on("/api/status", HTTP_GET, getStatus);
+  server.on("/api/ota-update", HTTP_POST, [](AsyncWebServerRequest *request) {}, NULL, triggerOTAUpdate);
   server.serveStatic("/", SPIFFS, "/web/").setDefaultFile("index.html");
   server.onNotFound(onNotFound);
   server.begin();
@@ -832,6 +1076,12 @@ void loop()
   if (WiFi.status() == WL_CONNECTED || WiFi.getMode() == WIFI_AP)
   {
     ArduinoOTA.handle();
+  }
+
+  String scheduledOtaUrl;
+  if (takeScheduledHttpOTA(scheduledOtaUrl))
+  {
+    runHttpOTA(scheduledOtaUrl);
   }
 
   // WiFiの状態監視
