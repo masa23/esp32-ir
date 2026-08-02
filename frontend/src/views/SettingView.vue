@@ -10,6 +10,9 @@ const wifiGateway = ref('')
 const wifiSubnetMask = ref('')
 const ssidError = ref('')
 const ipError = ref('')
+const otaUrl = ref('')
+const otaPassword = ref('')
+const status = ref('')
 
 const selectedFile = ref<File | null>(null)
 
@@ -40,6 +43,7 @@ const downloadConfig = async () => {
 const uploadConfig = async (file: File) => {
   try {
     const json = JSON.parse(await file.text())
+    otaUrl.value = json.ota_url ?? otaUrl.value
     const res = await axios.post('/api/config', json)
     result.value = res.data
   } catch (e: any) {
@@ -47,6 +51,24 @@ const uploadConfig = async (file: File) => {
       ? `Error ${e.response.status}: ${JSON.stringify(e.response.data)}`
       : 'Error: ' + e.message
   }
+}
+
+const getStatus = async () => {
+  try {
+    const res = await axios.get('/api/status')
+    status.value = JSON.stringify(res.data, null, 2)
+  } catch (e: any) {
+    status.value = e.response
+      ? `Error ${e.response.status}: ${JSON.stringify(e.response.data)}`
+      : 'Error: ' + e.message
+  }
+}
+
+const startOtaUpdate = async () => {
+  request('post', '/api/ota-update', {
+    ota_url: otaUrl.value,
+    password: otaPassword.value,
+  })
 }
 
 
@@ -92,6 +114,10 @@ const isWifiValid = computed(() => {
     [wifiIPAddress.value, wifiGateway.value, wifiSubnetMask.value].every(isValidIP)
 })
 
+const isOtaUrlValid = computed(() => {
+  return /^https?:\/\/.+/.test(otaUrl.value.trim()) && otaPassword.value.trim() !== ''
+})
+
 
 </script>
 
@@ -118,6 +144,23 @@ const isWifiValid = computed(() => {
         class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition disabled:opacity-50">
         保存
       </button>
+    </section>
+
+    <!-- OTA更新 -->
+    <section class="bg-white border rounded shadow p-6 space-y-4">
+      <h2 class="text-lg font-bold text-gray-700">OTA 更新</h2>
+      <div class="flex flex-col md:flex-row gap-3">
+        <input v-model="otaUrl" placeholder="Firmware URL" class="border rounded px-3 py-2 w-full" />
+        <input type="password" v-model="otaPassword" placeholder="OTA Password" class="border rounded px-3 py-2 w-full md:max-w-48" />
+        <button :disabled="!isOtaUrlValid" @click="startOtaUpdate"
+          class="px-4 py-2 bg-orange-600 text-white rounded hover:bg-orange-700 transition disabled:opacity-50">
+          更新開始
+        </button>
+        <button @click="getStatus" class="px-4 py-2 bg-gray-700 text-white rounded hover:bg-gray-800 transition">
+          状態取得
+        </button>
+      </div>
+      <pre v-if="status" class="bg-gray-100 p-4 rounded text-sm overflow-x-auto">{{ status }}</pre>
     </section>
 
     <!-- 設定ファイル -->
