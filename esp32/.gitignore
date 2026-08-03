@@ -5,3 +5,4 @@
 .vscode/ipch
 data/wifi.json
 data/web
+storage_data/wifi.json

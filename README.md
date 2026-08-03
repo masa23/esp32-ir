@@ -4,7 +4,7 @@
 
 初回はUSBで通常の `esp32dev` 環境を書き込んでください。以後、ESP32がWi-Fiにつながっていれば `esp32dev_ota` 環境でOTA更新できます。
 
-HTTP OTA と Web UI 配信用の SPIFFS を両立するため、`partitions_ota_512k_spiffs.csv` パーティションを使います。この構成は OTA 用 app 領域を約 1.7MB x2、SPIFFS を 512KB 確保します。以前のファームウェアを書き込んだ ESP32 は OTA だけではパーティションテーブルを更新できないため、`Begin ERROR: Bad Size Given`、`too large ... > 1310720`、`SPIFFS_write error(-10001): File system is full` が出る場合は、USBで一度 `esp32dev` 環境を書き込んでください。
+HTTP OTA と Web UI 配信用の SPIFFS を両立するため、`partitions_ota_512k_spiffs.csv` パーティションを使います。この構成は OTA 用 app 領域を約 1.7MB x2、Wi-Fi 設定や IR データ用の `storage` を 320KB、gzip 圧縮済み Web UI 配信用の `spiffs` を 192KB 確保します。`uploadfs` は Web UI 配信用の `spiffs` だけを更新するため、`/wifi.json` や `/irRawData_*.json` は消えません。以前のファームウェアを書き込んだ ESP32 は OTA だけではパーティションテーブルを更新できないため、`Begin ERROR: Bad Size Given`、`too large ... > 1310720`、`SPIFFS_write error(-10001): File system is full` が出る場合や、この storage 分離を有効化する場合は、USBで一度 `esp32dev` 環境を書き込んでください。ファームだけを OTA 更新した場合は旧 SPIFFS を設定保存先として起動しますが、設定消失を避けるため `uploadfs` は失敗します。既存の設定を残したい場合は、USB 書き込み前に設定画面から `config.json` をダウンロードして、書き込み後にアップロードしてください。
 
 ```sh
 cd esp32
@@ -26,8 +26,17 @@ platformio run -e esp32dev_ota --target upload --upload-port 192.168.x.x
 Web UIを更新した場合はSPIFFSもOTAで更新できます。
 
 ```sh
+make prepare_web
 cd esp32
 platformio run -e esp32dev_ota --target uploadfs --upload-port 192.168.x.x
+```
+
+storage パーティションへ初期ファイルを配置する場合は、`esp32/storage_data/` に `/wifi.json` や `/irRawData_*.json` として配置したいファイルを置き、USB接続した状態で専用ターゲットを実行してください。`uploadstorage` は storage パーティション全体を上書きするため、初回投入や明示的に初期化したい場合だけ使ってください。`storage_data` が存在しない、または空の場合は誤消去を避けるため失敗します。
+
+```sh
+cd esp32
+platformio run -e esp32dev --target buildstorage
+platformio run -e esp32dev --target uploadstorage --upload-port /dev/ttyUSB0
 ```
 
 OTAホスト名は既定で `ESP32-IR`、ポートは `3232`、認証パスワードは `esp32-ir` です。必要なら `platformio.ini` の `build_flags` で `OTA_HOSTNAME`、`OTA_PORT`、`OTA_PASSWORD` を上書きし、`upload_flags` の `--auth` も同じ値に変更してください。
