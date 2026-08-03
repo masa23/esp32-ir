@@ -412,8 +412,23 @@ void getIRrecive(AsyncWebServerRequest *request)
     return;
   }
 
+  String fileName = "/irRawData_" + String(id) + ".json";
+  String name = "";
+  File existingFile = SPIFFS.open(fileName, FILE_READ);
+  if (existingFile)
+  {
+    JsonDocument existingJson;
+    DeserializationError error = deserializeJson(existingJson, existingFile);
+    if (!error && !existingJson["name"].isNull())
+    {
+      name = existingJson["name"].as<String>();
+    }
+    existingFile.close();
+  }
+
   json["id"] = id;
-  File file = SPIFFS.open("/irRawData_" + String(id) + ".json", FILE_WRITE);
+  json["name"] = name;
+  File file = SPIFFS.open(fileName, FILE_WRITE);
   if (!file)
   {
     json.clear();
@@ -550,6 +565,10 @@ void getIRList(AsyncWebServerRequest *request)
       }
       // rawDataだけを削除じてjsonに追加
       data.remove("rawData");
+      if (data["name"].isNull())
+      {
+        data["name"] = "";
+      }
       json["data"].add(data);
       Serial.println("id: " + String(data["id"].as<int>()));
     }
