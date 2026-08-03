@@ -3,7 +3,9 @@ import HomePage from './components/HomePage'
 import Settings from './components/Settings'
 
 const normalizePath = (pathname: string) => {
-  return pathname === '/setting' || pathname === '/settings' ? '/setting' : '/'
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/'
+
+  return normalizedPath === '/setting' || normalizedPath === '/settings' ? '/setting' : '/'
 }
 
 const navLinkClass = (isActive: boolean) =>

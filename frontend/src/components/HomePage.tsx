@@ -84,87 +84,106 @@ const HomePage = () => {
           <p className="text-sm text-gray-500">IRデータがありません</p>
         ) : (
           <ul className="space-y-4">
-            {list.map((item) => (
-              <li key={item.id} className="flex items-center justify-between gap-4">
-                <input
-                  value={item.name}
-                  onChange={(event) => updateName(item.id, event.target.value)}
-                  placeholder="名前"
-                  className="flex-1 border rounded px-3 py-1 text-sm"
-                />
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void request('GET', `/api/ir/send/${item.id}`)}
-                    className="px-3 py-1 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 transition"
-                  >
-                    送信
-                  </button>
+            {list.map((item) => {
+              const inputId = `ir-name-${item.id}`
+              const menuId = `ir-actions-menu-${item.id}`
+              const itemLabel = item.name.trim() || `ID ${item.id}`
 
-                  <div
-                    ref={openMenuId === item.id ? menuRef : null}
-                    className="relative"
-                    onClick={(event) => event.stopPropagation()}
-                  >
+              return (
+                <li key={item.id} className="flex items-center justify-between gap-4">
+                  <label htmlFor={inputId} className="sr-only">
+                    IR名 {item.id}
+                  </label>
+                  <input
+                    id={inputId}
+                    value={item.name}
+                    onChange={(event) => updateName(item.id, event.target.value)}
+                    placeholder="名前"
+                    className="flex-1 border rounded px-3 py-1 text-sm"
+                  />
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      aria-haspopup="menu"
-                      aria-expanded={openMenuId === item.id}
-                      onClick={() =>
-                        setOpenMenuId((currentId) => (currentId === item.id ? null : item.id))
-                      }
-                      className="cursor-pointer px-2 py-1 border rounded hover:bg-gray-100 transition"
+                      onClick={() => void request('GET', `/api/ir/send/${item.id}`)}
+                      className="px-3 py-1 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 transition"
                     >
-                      ...
+                      送信
                     </button>
-                    {openMenuId === item.id && (
-                      <ul className="absolute z-10 right-0 mt-2 w-32 bg-white border rounded shadow text-sm text-gray-800">
-                        <li>
-                          <button
-                            type="button"
-                            className="block w-full text-left px-4 py-2 hover:bg-gray-100"
-                            onClick={() => {
-                              setOpenMenuId(null)
-                              void request('PUT', `/api/ir/data/${item.id}`, { name: item.name })
-                            }}
-                          >
-                            名前の更新
-                          </button>
-                        </li>
-                        <li>
-                          <button
-                            type="button"
-                            className="block w-full text-left px-4 py-2 hover:bg-gray-100"
-                            onClick={() => {
-                              setOpenMenuId(null)
-                              if (window.confirm('本当に削除しますか？')) {
-                                void request('DELETE', `/api/ir/data/${item.id}`)
-                              }
-                            }}
-                          >
-                            削除
-                          </button>
-                        </li>
-                        <li>
-                          <button
-                            type="button"
-                            className="block w-full text-left px-4 py-2 hover:bg-gray-100"
-                            onClick={() => {
-                              setOpenMenuId(null)
-                              if (window.confirm('本当に再受信しますか？')) {
-                                void request('GET', `/api/ir/recive/${item.id}`)
-                              }
-                            }}
-                          >
-                            再受信
-                          </button>
-                        </li>
-                      </ul>
-                    )}
+
+                    <div
+                      ref={openMenuId === item.id ? menuRef : null}
+                      className="relative"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        aria-label={`${itemLabel} の操作メニュー`}
+                        aria-controls={menuId}
+                        aria-haspopup="menu"
+                        aria-expanded={openMenuId === item.id}
+                        onClick={() =>
+                          setOpenMenuId((currentId) => (currentId === item.id ? null : item.id))
+                        }
+                        className="cursor-pointer px-2 py-1 border rounded hover:bg-gray-100 transition"
+                      >
+                        ...
+                      </button>
+                      {openMenuId === item.id && (
+                        <ul
+                          id={menuId}
+                          role="menu"
+                          className="absolute z-10 right-0 mt-2 w-32 bg-white border rounded shadow text-sm text-gray-800"
+                        >
+                          <li role="none">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="block w-full text-left px-4 py-2 hover:bg-gray-100"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                void request('PUT', `/api/ir/data/${item.id}`, { name: item.name })
+                              }}
+                            >
+                              名前の更新
+                            </button>
+                          </li>
+                          <li role="none">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="block w-full text-left px-4 py-2 hover:bg-gray-100"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                if (window.confirm('本当に削除しますか？')) {
+                                  void request('DELETE', `/api/ir/data/${item.id}`)
+                                }
+                              }}
+                            >
+                              削除
+                            </button>
+                          </li>
+                          <li role="none">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="block w-full text-left px-4 py-2 hover:bg-gray-100"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                if (window.confirm('本当に再受信しますか？')) {
+                                  void request('GET', `/api/ir/recive/${item.id}`)
+                                }
+                              }}
+                            >
+                              再受信
+                            </button>
+                          </li>
+                        </ul>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>
