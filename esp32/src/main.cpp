@@ -62,6 +62,19 @@ IRrecv irrecv(recvPin, kCaptureBufferSize, kTimeout, true);
 decode_results results;
 
 static String requestBody;
+static fs::SPIFFSFS StorageFS;
+static const char WEB_FS_LABEL[] = "spiffs";
+static const char STORAGE_FS_LABEL[] = "storage";
+static const char DISABLED_WEB_FS_LABEL[] = "__webfs_disabled__";
+static const char WEB_FS_BASE[] = "/spiffs";
+static const char STORAGE_FS_BASE[] = "/storage";
+static fs::FS *DataFS = &StorageFS;
+static bool WebFSOTAEnabled = false;
+
+fs::FS &dataFS()
+{
+  return *DataFS;
+}
 
 void sendJsonError(AsyncWebServerRequest *request, int code, const char *message)
 {
@@ -130,7 +143,7 @@ void wifiAPMode()
 void initWiFi()
 {
   // 設定ファイルの読み込み
-  File file = SPIFFS.open("/wifi.json", FILE_READ);
+  File file = dataFS().open("/wifi.json", FILE_READ);
   if (!file)
   {
     Serial.println("Failed to open file for reading");
@@ -190,7 +203,7 @@ void initWiFi()
 void resetWiFi()
 {
   // WiFiの設定を削除
-  SPIFFS.remove("/wifi.json");
+  dataFS().remove("/wifi.json");
   Serial.println("WiFi settings deleted");
 }
 
@@ -204,6 +217,7 @@ void initOTA()
 
   ArduinoOTA.setHostname(OTA_HOSTNAME);
   ArduinoOTA.setPort(OTA_PORT);
+  ArduinoOTA.setPartitionLabel(WebFSOTAEnabled ? WEB_FS_LABEL : DISABLED_WEB_FS_LABEL);
 
   ArduinoOTA.setPassword(OTA_PASSWORD);
 
@@ -414,7 +428,7 @@ void getIRrecive(AsyncWebServerRequest *request)
 
   String fileName = "/irRawData_" + String(id) + ".json";
   String name = "";
-  File existingFile = SPIFFS.open(fileName, FILE_READ);
+  File existingFile = dataFS().open(fileName, FILE_READ);
   if (existingFile)
   {
     JsonDocument existingJson;
@@ -428,7 +442,7 @@ void getIRrecive(AsyncWebServerRequest *request)
 
   json["id"] = id;
   json["name"] = name;
-  File file = SPIFFS.open(fileName, FILE_WRITE);
+  File file = dataFS().open(fileName, FILE_WRITE);
   if (!file)
   {
     json.clear();
@@ -465,7 +479,7 @@ void getIRsend(AsyncWebServerRequest *request)
   }
 
   JsonDocument json;
-  File file = SPIFFS.open("/irRawData_" + String(id) + ".json", FILE_READ);
+  File file = dataFS().open("/irRawData_" + String(id) + ".json", FILE_READ);
   if (!file)
   {
     json["status"] = "error";
@@ -517,7 +531,7 @@ bool suffixMatch(const char *str, const char *suffix)
 
 void getIRList(AsyncWebServerRequest *request)
 {
-  fs::File dir = SPIFFS.open("/");
+  fs::File dir = dataFS().open("/");
   if (!dir)
   {
     JsonDocument json;
@@ -592,7 +606,7 @@ void deleteIR(AsyncWebServerRequest *request)
   Serial.println("Delete IR: " + String(id));
 
   String fileName = "/irRawData_" + String(id) + ".json";
-  if (SPIFFS.remove(fileName))
+  if (dataFS().remove(fileName))
   {
     JsonDocument json;
     json.clear();
@@ -623,7 +637,7 @@ void putNameUpdate(AsyncWebServerRequest *request, uint8_t *data, size_t len, si
 
   String fileName = "/irRawData_" + String(id) + ".json";
   JsonDocument json;
-  File file = SPIFFS.open(fileName, FILE_READ);
+  File file = dataFS().open(fileName, FILE_READ);
   if (!file)
   {
     json.clear();
@@ -666,7 +680,7 @@ void putNameUpdate(AsyncWebServerRequest *request, uint8_t *data, size_t len, si
   }
   json["name"] = jsonBody["name"];
   // 更新したデータを保存
-  file = SPIFFS.open(fileName, FILE_WRITE);
+  file = dataFS().open(fileName, FILE_WRITE);
   if (!file)
   {
     JsonDocument json;
@@ -778,7 +792,7 @@ void postWiFi(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t 
   }
 
   // WiFiのSSIDとパスワードを保存
-  File file = SPIFFS.open("/wifi.json", FILE_WRITE);
+  File file = dataFS().open("/wifi.json", FILE_WRITE);
   if (!file)
   {
     json.clear();
@@ -856,7 +870,7 @@ void triggerOTAUpdate(AsyncWebServerRequest *request, uint8_t *data, size_t len,
 
 JsonDocument jsonReadFile(String fileName)
 {
-  File file = SPIFFS.open(fileName, FILE_READ);
+  File file = dataFS().open(fileName, FILE_READ);
   if (!file)
   {
     Serial.println("Failed to open file for reading");
@@ -888,7 +902,7 @@ void getConfig(AsyncWebServerRequest *request)
   json["wifi"] = wifi;
   json["ota_url"] = getHttpOtaUrl();
 
-  fs::File dir = SPIFFS.open("/");
+  fs::File dir = dataFS().open("/");
   if (!dir)
   {
     JsonDocument json;
@@ -985,7 +999,7 @@ void postConfig(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_
     request->send(400, "application/json", json.as<String>());
     return;
   }
-  File file = SPIFFS.open("/wifi.json", FILE_WRITE);
+  File file = dataFS().open("/wifi.json", FILE_WRITE);
   if (!file)
   {
     json.clear();
@@ -1005,7 +1019,7 @@ void postConfig(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_
   for (int i = 0; i < json["ir"].size(); i++)
   {
     String fileName = "/irRawData_" + String(json["ir"][i]["id"].as<int>()) + ".json";
-    File file = SPIFFS.open(fileName, FILE_WRITE);
+    File file = dataFS().open(fileName, FILE_WRITE);
     if (!file)
     {
       json.clear();
@@ -1041,7 +1055,7 @@ void webServer()
   server.on("/api/wifi", HTTP_POST, [](AsyncWebServerRequest *request) {}, NULL, postWiFi);
   server.on("/api/status", HTTP_GET, getStatus);
   server.on("/api/ota-update", HTTP_POST, [](AsyncWebServerRequest *request) {}, NULL, triggerOTAUpdate);
-  server.serveStatic("/", SPIFFS, "/web/").setDefaultFile("index.html");
+  server.serveStatic("/", SPIFFS, "/web/").setDefaultFile("index.html").setTryGzipFirst(true);
   server.onNotFound(onNotFound);
   server.begin();
 }
@@ -1054,10 +1068,20 @@ void setup()
   pinMode(PIN_WIFI_RESET, INPUT);
 
   Serial.begin(115200);
-  if (!SPIFFS.begin(true))
+  bool storageMounted = StorageFS.begin(true, STORAGE_FS_BASE, 10, STORAGE_FS_LABEL);
+  if (!SPIFFS.begin(true, WEB_FS_BASE, 10, WEB_FS_LABEL))
   {
     Serial.println("SPIFFS Mount Failed");
     return;
+  }
+  if (!storageMounted)
+  {
+    Serial.println("StorageFS unavailable, using SPIFFS for data and disabling filesystem OTA");
+    DataFS = &SPIFFS;
+  }
+  else
+  {
+    WebFSOTAEnabled = true;
   }
   // WiFiの初期化
   initWiFi();
